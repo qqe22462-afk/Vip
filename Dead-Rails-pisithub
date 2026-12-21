@@ -1,11 +1,62 @@
 local BASE_URL = "https://key.pisithub.shop"
-local USER_KEY = tostring(getgenv and getgenv().Key or _G.Key or ""):gsub("%s+", "")
+local KEY_FILE = "PISIT_HUB/saved_key.txt"
 
+local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local AnalyticsService = game:GetService("RbxAnalyticsService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
+local LocalPlayer = Players.LocalPlayer
 local httpRequest = (request or http_request or (syn and syn.request) or (http and http.request))
-assert(type(httpRequest) == "function", "[PISIT HUB] ตัวรันนี้ไม่รองรับฟังก์ชัน HTTP request")
+
+local function getUiParent()
+	local ok, gui = pcall(function() return gethui and gethui() end)
+	if ok and gui then return gui end
+	local ok2, core = pcall(function() return game:GetService("CoreGui") end)
+	if ok2 and core then return core end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function canFileIO()
+	return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+end
+
+local function ensureDir(path)
+	if type(makefolder) ~= "function" or type(isfolder) ~= "function" then return end
+	local parts = {}
+	for part in string.gmatch(path, "[^/\\]+") do
+		table.insert(parts, part)
+	end
+	if #parts <= 1 then return end
+	local cur = ""
+	for i = 1, #parts - 1 do
+		cur = (cur == "") and parts[i] or (cur .. "/" .. parts[i])
+		pcall(function()
+			if not isfolder(cur) then
+				makefolder(cur)
+			end
+		end)
+	end
+end
+
+local function saveKey(key)
+	if not canFileIO() then return false end
+	local clean = tostring(key or ""):gsub("%s+", "")
+	if clean == "" then return false end
+	ensureDir(KEY_FILE)
+	local ok = pcall(writefile, KEY_FILE, clean)
+	return ok
+end
+
+local function loadSavedKey()
+	if not canFileIO() then return "" end
+	local okExists, exists = pcall(isfile, KEY_FILE)
+	if not okExists or not exists then return "" end
+	local okRead, content = pcall(readfile, KEY_FILE)
+	if not okRead or not content then return "" end
+	return tostring(content):gsub("%s+", "")
+end
 
 local function detectSpy()
 	local kws = {"httpspy", "simplespy", "turtlespy", "hydroxide"}
@@ -34,7 +85,7 @@ local function getHWID()
 	end
 	local ok, cid = pcall(function() return AnalyticsService:GetClientId() end)
 	if ok and cid and tostring(cid) ~= "" then return tostring(cid) end
-	return tostring(game.Players.LocalPlayer.UserId)
+	return tostring(LocalPlayer.UserId)
 end
 
 local function postJSON(endpoint, payload)
@@ -46,64 +97,372 @@ local function postJSON(endpoint, payload)
 	})
 end
 
-if USER_KEY == "" then
-	warn("[PISIT HUB] กรุณากำหนดคีย์ก่อนรันสคริปต์")
-	return
-end
-
-local hwid = getHWID()
-local verifyRes = postJSON("/api/verify-key", { key = USER_KEY, hwid = hwid })
-if not verifyRes or (verifyRes.StatusCode ~= 200 and verifyRes.StatusCode ~= 201) then
-	warn("[PISIT HUB] เชื่อมต่อระบบตรวจสอบคีย์ไม่สำเร็จ (HTTP " .. tostring(verifyRes and verifyRes.StatusCode) .. ")")
-	return
-end
-
-local okJson, verifyData = pcall(function() return HttpService:JSONDecode(verifyRes.Body) end)
-if not okJson or not verifyData or not verifyData.valid then
-	warn("[PISIT HUB] " .. tostring(verifyData and verifyData.message or "ยืนยันคีย์ไม่สำเร็จ"))
-	return
-end
-
-local spyFound = detectSpy()
-if spyFound then
-	pcall(function()
-		postJSON("/api/report-spy", {
-			sessionToken = verifyData.sessionToken,
-			hwid = hwid,
-			signature = verifyData.signature,
-			reason = spyFound,
-		})
+local function makeDraggable(frame, handle)
+	local dragging, dragInput, dragStart, startPos
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
 	end)
-	print(">:) pisit hub")
-	return
+	handle.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
 end
 
-local loadRes = postJSON("/api/load-script", {
-	sessionToken = verifyData.sessionToken,
-	hwid = hwid,
-	signature = verifyData.signature,
-	scriptTicket = verifyData.scriptTicket,
+local function addPadding(inst, l, r, t, b)
+	local p = Instance.new("UIPadding")
+	p.PaddingLeft = UDim.new(0, l or 0)
+	p.PaddingRight = UDim.new(0, r or 0)
+	p.PaddingTop = UDim.new(0, t or 0)
+	p.PaddingBottom = UDim.new(0, b or 0)
+	p.Parent = inst
+end
+
+-- ลบ UI เก่าถ้ามี
+local parent = getUiParent()
+if parent:FindFirstChild("PISIT_HUB_KEY_UI") then
+	parent.PISIT_HUB_KEY_UI:Destroy()
+end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "PISIT_HUB_KEY_UI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = parent
+
+local Main = Instance.new("Frame")
+Main.Size = UDim2.new(0, 356, 0, 214)
+Main.Position = UDim2.new(0.5, -178, 0.5, -107)
+Main.BackgroundColor3 = Color3.fromRGB(11, 11, 14)
+Main.BorderSizePixel = 0
+Main.ClipsDescendants = true
+Main.Parent = ScreenGui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 14)
+
+local MainGrad = Instance.new("UIGradient")
+MainGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(24, 10, 13)),
+	ColorSequenceKeypoint.new(0.45, Color3.fromRGB(12, 12, 15)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(9, 9, 11)),
 })
-if not loadRes or loadRes.StatusCode ~= 200 then
-	local errMsg = "โหลดสคริปต์ไม่สำเร็จ"
-	pcall(function()
-		local errData = HttpService:JSONDecode(loadRes.Body)
-		if errData and errData.message then errMsg = errData.message end
+MainGrad.Rotation = 135
+MainGrad.Parent = Main
+
+local Stroke = Instance.new("UIStroke")
+Stroke.Color = Color3.fromRGB(220, 38, 38)
+Stroke.Thickness = 1.4
+Stroke.Transparency = 0.2
+Stroke.Parent = Main
+
+local Glow = Instance.new("Frame")
+Glow.Size = UDim2.new(0, 190, 0, 90)
+Glow.Position = UDim2.new(0, -35, 0, -25)
+Glow.BackgroundColor3 = Color3.fromRGB(220, 38, 38)
+Glow.BackgroundTransparency = 0.86
+Glow.BorderSizePixel = 0
+Glow.ZIndex = 0
+Glow.Parent = Main
+Instance.new("UICorner", Glow).CornerRadius = UDim.new(1, 0)
+
+local TopBar = Instance.new("Frame")
+TopBar.Size = UDim2.new(1, 0, 0, 46)
+TopBar.BackgroundColor3 = Color3.fromRGB(18, 12, 15)
+TopBar.BackgroundTransparency = 0.15
+TopBar.BorderSizePixel = 0
+TopBar.ZIndex = 2
+TopBar.Parent = Main
+
+local Badge = Instance.new("Frame")
+Badge.Size = UDim2.new(0, 6, 0, 20)
+Badge.Position = UDim2.new(0, 14, 0.5, -10)
+Badge.BackgroundColor3 = Color3.fromRGB(239, 68, 68)
+Badge.BorderSizePixel = 0
+Badge.Parent = TopBar
+Instance.new("UICorner", Badge).CornerRadius = UDim.new(1, 0)
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -110, 0, 20)
+Title.Position = UDim2.new(0, 28, 0, 7)
+Title.BackgroundTransparency = 1
+Title.Text = "PISIT HUB"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.Font = Enum.Font.GothamBlack
+Title.TextSize = 15
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = TopBar
+
+local SubTitle = Instance.new("TextLabel")
+SubTitle.Size = UDim2.new(1, -110, 0, 14)
+SubTitle.Position = UDim2.new(0, 28, 0, 25)
+SubTitle.BackgroundTransparency = 1
+SubTitle.Text = "KEY AUTHENTICATION"
+SubTitle.TextColor3 = Color3.fromRGB(248, 113, 113)
+SubTitle.Font = Enum.Font.GothamBold
+SubTitle.TextSize = 10
+SubTitle.TextXAlignment = Enum.TextXAlignment.Left
+SubTitle.Parent = TopBar
+
+local Accent = Instance.new("Frame")
+Accent.Size = UDim2.new(1, 0, 0, 1.5)
+Accent.Position = UDim2.new(0, 0, 1, -1.5)
+Accent.BackgroundColor3 = Color3.fromRGB(220, 38, 38)
+Accent.BorderSizePixel = 0
+Accent.Parent = TopBar
+
+local AccentGrad = Instance.new("UIGradient")
+AccentGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(220, 38, 38)),
+	ColorSequenceKeypoint.new(0.6, Color3.fromRGB(127, 29, 29)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 24, 28)),
+})
+AccentGrad.Parent = Accent
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 28, 0, 28)
+CloseBtn.Position = UDim2.new(1, -40, 0.5, -14)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(153, 27, 27)
+CloseBtn.Text = "×"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 16
+CloseBtn.AutoButtonColor = false
+CloseBtn.Parent = TopBar
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 8)
+
+local MinBtn = Instance.new("TextButton")
+MinBtn.Size = UDim2.new(0, 28, 0, 28)
+MinBtn.Position = UDim2.new(1, -74, 0.5, -14)
+MinBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+MinBtn.Text = "–"
+MinBtn.TextColor3 = Color3.fromRGB(225, 225, 235)
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 15
+MinBtn.AutoButtonColor = false
+MinBtn.Parent = TopBar
+Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 8)
+
+local Body = Instance.new("Frame")
+Body.Size = UDim2.new(1, -28, 1, -62)
+Body.Position = UDim2.new(0, 14, 0, 54)
+Body.BackgroundTransparency = 1
+Body.ZIndex = 2
+Body.Parent = Main
+
+local KeyHolder = Instance.new("Frame")
+KeyHolder.Size = UDim2.new(1, 0, 0, 46)
+KeyHolder.BackgroundColor3 = Color3.fromRGB(21, 21, 26)
+KeyHolder.BorderSizePixel = 0
+KeyHolder.Parent = Body
+Instance.new("UICorner", KeyHolder).CornerRadius = UDim.new(0, 10)
+
+local KeyStroke = Instance.new("UIStroke")
+KeyStroke.Color = Color3.fromRGB(68, 24, 28)
+KeyStroke.Thickness = 1.2
+KeyStroke.Parent = KeyHolder
+
+local initialKey = tostring((getgenv and getgenv().Key) or _G.Key or ""):gsub("%s+", "")
+local loadedFromFile = false
+if initialKey == "" then
+	initialKey = loadSavedKey()
+	loadedFromFile = (initialKey ~= "")
+end
+
+local KeyBox = Instance.new("TextBox")
+KeyBox.Size = UDim2.new(1, 0, 1, 0)
+KeyBox.BackgroundTransparency = 1
+KeyBox.PlaceholderText = "วางคีย์ PISIT HUB ที่นี่..."
+KeyBox.PlaceholderColor3 = Color3.fromRGB(125, 125, 138)
+KeyBox.Text = initialKey
+KeyBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+KeyBox.Font = Enum.Font.GothamMedium
+KeyBox.TextSize = 13
+KeyBox.TextXAlignment = Enum.TextXAlignment.Left
+KeyBox.ClearTextOnFocus = false
+KeyBox.Parent = KeyHolder
+addPadding(KeyBox, 12, 12, 0, 0)
+
+KeyBox.Focused:Connect(function()
+	TweenService:Create(KeyStroke, TweenInfo.new(0.15), {
+		Color = Color3.fromRGB(239, 68, 68),
+		Thickness = 1.5,
+	}):Play()
+end)
+
+KeyBox.FocusLost:Connect(function()
+	TweenService:Create(KeyStroke, TweenInfo.new(0.15), {
+		Color = Color3.fromRGB(68, 24, 28),
+		Thickness = 1.2,
+	}):Play()
+end)
+
+local StatusDot = Instance.new("Frame")
+StatusDot.Size = UDim2.new(0, 7, 0, 7)
+StatusDot.Position = UDim2.new(0, 2, 0, 61)
+StatusDot.BackgroundColor3 = loadedFromFile and Color3.fromRGB(34, 197, 94) or Color3.fromRGB(239, 68, 68)
+StatusDot.BorderSizePixel = 0
+StatusDot.Parent = Body
+Instance.new("UICorner", StatusDot).CornerRadius = UDim.new(1, 0)
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(1, -16, 0, 22)
+StatusLabel.Position = UDim2.new(0, 15, 0, 53)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Text = loadedFromFile and "โหลดคีย์ที่บันทึกไว้แล้ว กด VERIFY KEY ได้เลย" or "พร้อมตรวจสอบคีย์"
+StatusLabel.TextColor3 = loadedFromFile and Color3.fromRGB(134, 239, 172) or Color3.fromRGB(195, 195, 208)
+StatusLabel.Font = Enum.Font.Gotham
+StatusLabel.TextSize = 12
+StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+StatusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+StatusLabel.Parent = Body
+
+local VerifyBtn = Instance.new("TextButton")
+VerifyBtn.Size = UDim2.new(1, 0, 0, 44)
+VerifyBtn.Position = UDim2.new(0, 0, 1, -44)
+VerifyBtn.BackgroundColor3 = Color3.fromRGB(220, 38, 38)
+VerifyBtn.Text = "VERIFY KEY"
+VerifyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+VerifyBtn.Font = Enum.Font.GothamBold
+VerifyBtn.TextSize = 14
+VerifyBtn.AutoButtonColor = false
+VerifyBtn.Parent = Body
+Instance.new("UICorner", VerifyBtn).CornerRadius = UDim.new(0, 10)
+
+local VerifyGrad = Instance.new("UIGradient")
+VerifyGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(239, 68, 68)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(153, 27, 27)),
+})
+VerifyGrad.Rotation = 90
+VerifyGrad.Parent = VerifyBtn
+
+local function setStatus(msg, color, dotColor)
+	StatusLabel.Text = msg
+	StatusLabel.TextColor3 = color
+	StatusDot.BackgroundColor3 = dotColor or color
+end
+
+makeDraggable(Main, TopBar)
+
+local minimized = false
+MinBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	Body.Visible = not minimized
+	TweenService:Create(Main, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = minimized and UDim2.new(0, 356, 0, 46) or UDim2.new(0, 356, 0, 214),
+	}):Play()
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+	ScreenGui:Destroy()
+end)
+
+local busy = false
+VerifyBtn.MouseButton1Click:Connect(function()
+	if busy then return end
+	local userKey = tostring(KeyBox.Text or ""):gsub("%s+", "")
+	if userKey == "" then
+		setStatus("กรุณากรอกคีย์ก่อน", Color3.fromRGB(255, 105, 105))
+		return
+	end
+	if type(httpRequest) ~= "function" then
+		setStatus("ตัวรันนี้ไม่รองรับ HTTP request", Color3.fromRGB(255, 105, 105))
+		return
+	end
+
+	busy = true
+	VerifyBtn.Text = "CHECKING..."
+	setStatus("กำลังตรวจสอบคีย์...", Color3.fromRGB(225, 225, 235), Color3.fromRGB(250, 204, 21))
+
+	task.spawn(function()
+		local hwid = getHWID()
+		local okReq, verifyRes = pcall(function()
+			return postJSON("/api/verify-key", { key = userKey, hwid = hwid })
+		end)
+
+		if not okReq or not verifyRes or (verifyRes.StatusCode ~= 200 and verifyRes.StatusCode ~= 201) then
+			setStatus("เชื่อมต่อ API ไม่สำเร็จ (HTTP " .. tostring(verifyRes and verifyRes.StatusCode) .. ")", Color3.fromRGB(255, 105, 105))
+			VerifyBtn.Text = "VERIFY KEY"
+			busy = false
+			return
+		end
+
+		local okJson, verifyData = pcall(function() return HttpService:JSONDecode(verifyRes.Body) end)
+		if not okJson or not verifyData or not verifyData.valid then
+			setStatus(tostring(verifyData and verifyData.message or "คีย์ไม่ถูกต้อง"), Color3.fromRGB(255, 105, 105))
+			VerifyBtn.Text = "VERIFY KEY"
+			busy = false
+			return
+		end
+
+		local spyFound = detectSpy()
+		if spyFound then
+			pcall(function()
+				postJSON("/api/report-spy", {
+					sessionToken = verifyData.sessionToken,
+					hwid = hwid,
+					signature = verifyData.signature,
+					reason = spyFound,
+				})
+			end)
+			print(">:) pisit hub")
+			ScreenGui:Destroy()
+			return
+		end
+
+		saveKey(userKey)
+		setStatus("คีย์ผ่าน! กำลังโหลดสคริปต์...", Color3.fromRGB(255, 165, 165), Color3.fromRGB(239, 68, 68))
+
+		local okLoad, loadRes = pcall(function()
+			return postJSON("/api/load-script", {
+				sessionToken = verifyData.sessionToken,
+				hwid = hwid,
+				signature = verifyData.signature,
+				scriptTicket = verifyData.scriptTicket,
+			})
+		end)
+
+		if not okLoad or not loadRes or loadRes.StatusCode ~= 200 then
+			local errMsg = "โหลดสคริปต์ไม่สำเร็จ"
+			pcall(function()
+				local errData = HttpService:JSONDecode(loadRes.Body)
+				if errData and errData.message then errMsg = errData.message end
+			end)
+			setStatus(errMsg, Color3.fromRGB(255, 105, 105))
+			VerifyBtn.Text = "VERIFY KEY"
+			busy = false
+			return
+		end
+
+		local body = tostring(loadRes.Body or "")
+		local fn, compileErr = loadstring(body)
+		if not fn then
+			setStatus("Compile error: " .. tostring(compileErr), Color3.fromRGB(255, 105, 105))
+			VerifyBtn.Text = "VERIFY KEY"
+			busy = false
+			return
+		end
+
+		if getgenv then getgenv().Key = userKey end
+		_G.Key = userKey
+
+		setStatus("สำเร็จ! กำลังเปิด PISIT HUB...", Color3.fromRGB(134, 239, 172), Color3.fromRGB(34, 197, 94))
+		task.wait(0.35)
+		ScreenGui:Destroy()
+		fn()
 	end)
-	warn("[PISIT HUB] " .. errMsg)
-	return
-end
-
-local body = tostring(loadRes.Body or "")
-if body == "" then
-	warn("[PISIT HUB] ไม่พบโค้ดจากเซิร์ฟเวอร์")
-	return
-end
-
-local fn, compileErr = loadstring(body)
-if not fn then
-	warn("[PISIT HUB] โค้ดโหลดไม่สมบูรณ์: " .. tostring(compileErr))
-	return
-end
-
-fn()
+end)
