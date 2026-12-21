@@ -1,0 +1,109 @@
+local BASE_URL = "https://key.pisithub.shop"
+local USER_KEY = tostring(getgenv and getgenv().Key or _G.Key or ""):gsub("%s+", "")
+
+local HttpService = game:GetService("HttpService")
+local AnalyticsService = game:GetService("RbxAnalyticsService")
+
+local httpRequest = (request or http_request or (syn and syn.request) or (http and http.request))
+assert(type(httpRequest) == "function", "[PISIT HUB] ตัวรันนี้ไม่รองรับฟังก์ชัน HTTP request")
+
+local function detectSpy()
+	local kws = {"httpspy", "simplespy", "turtlespy", "hydroxide"}
+	local roots = {}
+	pcall(function() table.insert(roots, game:GetService("CoreGui")) end)
+	pcall(function() if gethui then table.insert(roots, gethui()) end end)
+	for _, rt in ipairs(roots) do
+		for _, gui in ipairs(rt:GetChildren()) do
+			if gui:IsA("ScreenGui") then
+				local nm = string.lower(tostring(gui.Name or ""))
+				for _, kw in ipairs(kws) do
+					if string.find(nm, kw, 1, true) then
+						return kw
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function getHWID()
+	if type(gethwid) == "function" then
+		local ok, id = pcall(gethwid)
+		if ok and id and tostring(id) ~= "" then return tostring(id) end
+	end
+	local ok, cid = pcall(function() return AnalyticsService:GetClientId() end)
+	if ok and cid and tostring(cid) ~= "" then return tostring(cid) end
+	return tostring(game.Players.LocalPlayer.UserId)
+end
+
+local function postJSON(endpoint, payload)
+	return httpRequest({
+		Url = BASE_URL .. endpoint,
+		Method = "POST",
+		Headers = { ["Content-Type"] = "application/json" },
+		Body = HttpService:JSONEncode(payload),
+	})
+end
+
+if USER_KEY == "" then
+	warn("[PISIT HUB] กรุณากำหนดคีย์ก่อนรันสคริปต์")
+	return
+end
+
+local hwid = getHWID()
+local verifyRes = postJSON("/api/verify-key", { key = USER_KEY, hwid = hwid })
+if not verifyRes or (verifyRes.StatusCode ~= 200 and verifyRes.StatusCode ~= 201) then
+	warn("[PISIT HUB] เชื่อมต่อระบบตรวจสอบคีย์ไม่สำเร็จ (HTTP " .. tostring(verifyRes and verifyRes.StatusCode) .. ")")
+	return
+end
+
+local okJson, verifyData = pcall(function() return HttpService:JSONDecode(verifyRes.Body) end)
+if not okJson or not verifyData or not verifyData.valid then
+	warn("[PISIT HUB] " .. tostring(verifyData and verifyData.message or "ยืนยันคีย์ไม่สำเร็จ"))
+	return
+end
+
+local spyFound = detectSpy()
+if spyFound then
+	pcall(function()
+		postJSON("/api/report-spy", {
+			sessionToken = verifyData.sessionToken,
+			hwid = hwid,
+			signature = verifyData.signature,
+			reason = spyFound,
+		})
+	end)
+	print(">:) pisit hub")
+	return
+end
+
+local loadRes = postJSON("/api/load-script", {
+	sessionToken = verifyData.sessionToken,
+	hwid = hwid,
+	signature = verifyData.signature,
+	scriptTicket = verifyData.scriptTicket,
+})
+if not loadRes or loadRes.StatusCode ~= 200 then
+	local errMsg = "โหลดสคริปต์ไม่สำเร็จ"
+	pcall(function()
+		local errData = HttpService:JSONDecode(loadRes.Body)
+		if errData and errData.message then errMsg = errData.message end
+	end)
+	warn("[PISIT HUB] " .. errMsg)
+	return
+end
+
+local body = tostring(loadRes.Body or "")
+if body == "" then
+	warn("[PISIT HUB] ไม่พบโค้ดจากเซิร์ฟเวอร์")
+	return
+end
+
+local fn, compileErr = loadstring(body)
+if not fn then
+	warn("[PISIT HUB] โค้ดโหลดไม่สมบูรณ์: " .. tostring(compileErr))
+	return
+end
+
+fn()
